@@ -575,7 +575,7 @@ Descrição detalhada do item</textarea>
             <button id="pngBtn" class="btn primary" type="button">Baixar PNG</button>
             <button id="svgBtn" class="btn" type="button">Baixar SVG</button>
             <button id="printBtn" class="btn" type="button">Imprimir</button>
-            <button id="saveBtn" class="btn" type="button">Salvar no histórico</button>
+            <button id="saveBtn" class="btn" type="button">Salvar novo código</button><button id="newBtn" class="btn" type="button">Novo / Cancelar edição</button>
           </div>
         </section>
 
@@ -589,7 +589,7 @@ Descrição detalhada do item</textarea>
             <button id="importBtn" class="btn" type="button">Importar</button>
             <input id="importFile" type="file" accept="application/json,.json" hidden>
           </div>
-          <p id="backupMessage" class="message" role="status" aria-live="polite"></p>
+          <p id="backupMessage" class="message" role="status" aria-live="polite"></p><p class="field-meta">Os registros ficam neste navegador. Exporte um backup JSON para guardar ou transferir seus códigos.</p>
           <div id="historyList" class="history-list"></div>
         </section>
       </div>
@@ -901,50 +901,53 @@ Descrição detalhada do item</textarea>
       reader.readAsText(file, 'UTF-8');
     }
 
-    function syncHistory() {
-      if (editingHistoryId === null) return;
-
-      clearTimeout(autoSaveTimer);
-      autoSaveTimer = setTimeout(() => {
-        const list = history(), index = list.findIndex(item => item.id === editingHistoryId);
-        if (index < 0) {
-          editingHistoryId = null;
-          return;
+      function formItem(id) {
+        return { id, type: currentType, code: $('code').value,
+          description: $('description').value, price: $('price').value,
+          barWidth: $('barWidth').value, barHeight: $('barHeight').value,
+          qrSize: $('qrSize').value, lineColor: $('lineColor').value,
+          bgColor: $('bgColor').value, showText: $('showText').checked };
+      }
+      function persist(list) {
+        try { localStorage.setItem('codeStudioHistory', JSON.stringify(list)); return true; }
+        catch (e) { $('message').style.color = 'var(--danger)'; $('message').textContent = 'Não foi possível salvar neste navegador. Exporte um backup ou libere espaço.'; return false; }
+      }
+      function syncHistory() { /* Edições só são gravadas quando o usuário clica em Salvar alterações. */ }
+      function startNew() {
+        editingHistoryId = null;
+        $('saveBtn').textContent = 'Salvar novo código';
+        $('type').value = 'CODE128'; $('code').value = '';
+        $('description').value = ''; $('price').value = '';
+        $('barWidth').value = 2; $('barHeight').value = 100;
+        $('qrSize').value = 260; $('lineColor').value = '#111111';
+        $('bgColor').value = '#ffffff'; $('showText').checked = true;
+        $('barWidthValue').textContent = '2'; $('barHeightValue').textContent = '100';
+        $('qrSizeValue').textContent = '260';
+        $('message').textContent = ''; $('message').style.color = '';
+        updateUI(); render();
+      }
+      function save() {
+        if (!generate()) return;
+        const list = history();
+        if (editingHistoryId !== null) {
+          const idx = list.findIndex(x => String(x.id) === String(editingHistoryId));
+          if (idx >= 0) {
+            list[idx] = formItem(editingHistoryId);
+            if (!persist(list)) return;
+            $('message').style.color = 'var(--ok)';
+            $('message').textContent = 'Alterações salvas no histórico.';
+            render(); return;
+          }
         }
-        list[index] = {
-          ...list[index],
-          type: currentType,
-          code: $('code').value,
-          description: $('description').value,
-          price: $('price').value
-        };
-        localStorage.setItem('codeStudioHistory', JSON.stringify(list));
+        const id = Date.now() + Math.random();
+        const item = formItem(id);
+        if (!persist([item, ...list])) return;
+        editingHistoryId = id;
+        $('saveBtn').textContent = 'Salvar alterações';
+        $('message').style.color = 'var(--ok)';
+        $('message').textContent = 'Novo código salvo no histórico.';
         render();
-      }, 250);
-    }
-
-    function save() {
-      if (!generate()) return;
-
-      const item = {
-        id: Date.now(),
-        type: currentType,
-        code: $('code').value,
-        description: $('description').value,
-        price: $('price').value
-      };
-
-      editingHistoryId = item.id;
-      localStorage.setItem('codeStudioHistory', JSON.stringify([item, ...history()].slice(0, 15)));
-      render();
-      $('message').style.color = 'var(--ok)';
-      $('message').textContent = 'Código salvo no histórico.';
-      setTimeout(() => {
-        $('message').textContent = '';
-        $('message').style.color = '';
-      }, 1700);
-    }
-
+      }
     function render() {
       const host = $('historyList'), list = history();
       host.innerHTML = '';
@@ -966,13 +969,23 @@ Descrição detalhada do item</textarea>
         const use = document.createElement('button');
         use.type = 'button';
         use.className = 'btn mini';
-        use.textContent = 'Usar';
+        use.textContent = 'Editar';
         use.onclick = () => {
           editingHistoryId = item.id;
           $('type').value = item.type;
           $('code').value = item.code;
           $('description').value = item.description;
           $('price').value = item.price;
+          $('barWidth').value = item.barWidth || 2;
+          $('barHeight').value = item.barHeight || 100;
+          $('qrSize').value = item.qrSize || 260;
+          $('lineColor').value = item.lineColor || '#111111';
+          $('bgColor').value = item.bgColor || '#ffffff';
+          $('showText').checked = item.showText !== false;
+          $('barWidthValue').textContent = $('barWidth').value;
+          $('barHeightValue').textContent = $('barHeight').value;
+          $('qrSizeValue').textContent = $('qrSize').value;
+          $('saveBtn').textContent = 'Salvar alterações';
           updateUI();
           scrollTo({ top: 0, behavior: 'smooth' });
         };
@@ -1068,6 +1081,7 @@ Descrição detalhada do item</textarea>
       if (generate()) print();
     };
     $('saveBtn').onclick = save;
+    $('newBtn').onclick = () => { startNew(); $('message').style.color = 'var(--ok)'; $('message').textContent = 'Novo cadastro iniciado. Preencha os dados e clique em Salvar novo código.'; $('code').focus(); };
     $('backupBtn').onclick = backup;
     $('importBtn').onclick = () => $('importFile').click();
     $('importFile').addEventListener('change', e => importBackup(e.target.files[0]));
