@@ -394,7 +394,15 @@
       font-size: .86rem;
     }
 
-    /* ===== Responsivo ===== */
+      /* ===== Visualização rápida do histórico ===== */
+      .history-viewer[hidden] { display: none; }
+      .history-viewer { position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.72); display: grid; place-items: center; padding: 16px; }
+      .history-viewer-panel { width: min(720px,100%); max-height: 90vh; overflow: auto; padding: 20px; }
+      .history-viewer-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+      .history-viewer-head h2 { margin: 0; }
+      .history-viewer .label-preview { min-height: 220px; }
+      .history-viewer .label-preview svg, .history-viewer .label-preview img { max-width: 100%; height: auto; }
+      /* ===== Responsivo ===== */
     @media (max-width: 800px) {
       .layout {
         grid-template-columns: 1fr;
@@ -595,7 +603,14 @@ Descrição detalhada do item</textarea>
       </div>
     </section>
 
-    <footer>Projeto em HTML, CSS e JavaScript. QR Code aceita UTF-8. Os códigos lineares seguem as limitações de caracteres de cada padrão.</footer>
+      <div id="historyViewer" class="history-viewer" hidden role="dialog" aria-modal="true" aria-labelledby="historyViewerTitle">
+        <div class="card history-viewer-panel">
+          <div class="history-viewer-head"><h2 id="historyViewerTitle">Visualizar código salvo</h2><button id="closeViewerBtn" class="btn mini" type="button">Fechar ✕</button></div>
+          <div id="historyViewerContent" class="label-preview"></div>
+          <p id="historyViewerMessage" class="message" role="status"></p>
+        </div>
+      </div>
+      <footer>Projeto em HTML, CSS e JavaScript. QR Code aceita UTF-8. Os códigos lineares seguem as limitações de caracteres de cada padrão.</footer>
   </main>
 
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.12.3/dist/JsBarcode.all.min.js"></script>
@@ -924,7 +939,20 @@ Descrição detalhada do item</textarea>
         $('barWidthValue').textContent = '2'; $('barHeightValue').textContent = '100';
         $('qrSizeValue').textContent = '260';
         $('message').textContent = ''; $('message').style.color = '';
-        updateUI(); render();
+        updateUI();
+        // Um cadastro novo deve mostrar a prévia vazia, nunca o código anterior.
+        $('barcode').replaceChildren();
+        $('barcode').style.display = 'none';
+        $('qrContainer').replaceChildren();
+        $('qrContainer').style.display = 'none';
+        $('descriptionPreview').textContent = '';
+        $('pricePreview').textContent = '';
+        $('labelPreview').style.backgroundColor = '#ffffff';
+        $('message').style.color = 'var(--ok)';
+        $('message').textContent = 'Novo cadastro iniciado. Digite os dados para gerar e salvar um novo código.';
+        if ($('historyViewer')) $('historyViewer').hidden = true;
+        render();
+        $('code').focus();
       }
       function save() {
         if (!generate()) return;
@@ -948,6 +976,58 @@ Descrição detalhada do item</textarea>
         $('message').textContent = 'Novo código salvo no histórico.';
         render();
       }
+      const previewFields = ['type', 'code', 'description', 'price', 'barWidth', 'barHeight', 'qrSize', 'lineColor', 'bgColor'];
+      function applyHistoryItem(item) {
+        $('type').value = item.type;
+        $('code').value = item.code;
+        $('description').value = item.description;
+        $('price').value = item.price;
+        $('barWidth').value = item.barWidth || 2;
+        $('barHeight').value = item.barHeight || 100;
+        $('qrSize').value = item.qrSize || 260;
+        $('lineColor').value = item.lineColor || '#111111';
+        $('bgColor').value = item.bgColor || '#ffffff';
+        $('showText').checked = item.showText !== false;
+        $('barWidthValue').textContent = $('barWidth').value;
+        $('barHeightValue').textContent = $('barHeight').value;
+        $('qrSizeValue').textContent = $('qrSize').value;
+      }
+      function viewHistoryItem(item) {
+        // Renderiza uma cópia independente sem mudar os campos ou o modo de edição.
+        const previous = Object.fromEntries(previewFields.map(id => [id, $(id).value]));
+        previous.showText = $('showText').checked;
+        const oldMessage = $('message').textContent, oldColor = $('message').style.color;
+        applyHistoryItem(item);
+        updateUI();
+        const valid = generate();
+        const viewer = $('historyViewerContent');
+        viewer.replaceChildren();
+        viewer.style.backgroundColor = $('bgColor').value;
+        if (valid) {
+          const copy = $('labelPreview').firstElementChild.cloneNode(true);
+          const canvas = $('qrContainer').querySelector('canvas');
+          if (canvas) {
+            const image = document.createElement('img');
+            image.src = canvas.toDataURL('image/png');
+            image.alt = 'QR Code salvo';
+            const copiedCanvas = copy.querySelector('canvas');
+            if (copiedCanvas) copiedCanvas.replaceWith(image);
+          }
+          viewer.append(copy);
+        }
+        const error = valid ? '' : $('message').textContent;
+        applyHistoryItem(previous);
+        updateUI();
+        $('message').textContent = oldMessage;
+        $('message').style.color = oldColor;
+        $('historyViewerMessage').textContent = error;
+        $('historyViewer').hidden = false;
+        $('closeViewerBtn').focus();
+      }
+      function closeHistoryViewer() { $('historyViewer').hidden = true; }
+      $('closeViewerBtn').onclick = closeHistoryViewer;
+      $('historyViewer').addEventListener('click', e => { if (e.target === $('historyViewer')) closeHistoryViewer(); });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('historyViewer').hidden) closeHistoryViewer(); });
     function render() {
       const host = $('historyList'), list = history();
       host.innerHTML = '';
@@ -966,7 +1046,12 @@ Descrição detalhada do item</textarea>
         small.textContent = item.type + ' • ' + item.code;
         info.append(strong, small);
 
-        const use = document.createElement('button');
+          const view = document.createElement('button');
+          view.type = 'button';
+          view.className = 'btn mini';
+          view.textContent = 'Visualizar';
+          view.onclick = () => viewHistoryItem(item);
+          const use = document.createElement('button');
         use.type = 'button';
         use.className = 'btn mini';
         use.textContent = 'Editar';
@@ -1000,7 +1085,7 @@ Descrição detalhada do item</textarea>
         };
 
         const acts = document.createElement('div');
-        acts.append(use, del);
+          acts.append(view, use, del);
         row.append(info, acts);
         host.append(row);
       });
@@ -1081,7 +1166,7 @@ Descrição detalhada do item</textarea>
       if (generate()) print();
     };
     $('saveBtn').onclick = save;
-    $('newBtn').onclick = () => { startNew(); $('message').style.color = 'var(--ok)'; $('message').textContent = 'Novo cadastro iniciado. Preencha os dados e clique em Salvar novo código.'; $('code').focus(); };
+    $('newBtn').addEventListener('click', startNew);
     $('backupBtn').onclick = backup;
     $('importBtn').onclick = () => $('importFile').click();
     $('importFile').addEventListener('change', e => importBackup(e.target.files[0]));
