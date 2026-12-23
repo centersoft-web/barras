@@ -36,6 +36,15 @@
       --shadow: 0 18px 50px rgba(0,0,0,.28);
     }
 
+    /* Mensagens longas sempre visíveis, inclusive em telas pequenas */
+    .field-meta { min-width: 0; }
+    .field-meta small { min-width: 0; overflow-wrap: anywhere; }
+    #ocrSection .field-meta, #readerSection .field-meta { display: block; }
+    #ocrSection .field-meta small, #readerSection .field-meta small {
+      display: block; width: 100%; white-space: normal; overflow-wrap: anywhere;
+      line-height: 1.55; font-size: .86rem;
+    }
+    #ocrMessage, #scanMessage, .message { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
     /* ===== Base ===== */
     * {
       box-sizing: border-box;
@@ -289,7 +298,8 @@
 
     .description {
       max-width: 620px;
-      margin: 0 auto 18px;
+      /* Uma linha em branco entre o texto do codigo e a descricao */
+      margin: 1.65em auto 0;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
       font-size: 1.05rem;
@@ -485,7 +495,23 @@
         <h2>Configurar código</h2>
 
         <div class="field">
-          <label for="type">Tipo de código</label>
+          <div class="field" id="ocrSection">
+          <label for="ocrFile">Reconhecer texto da figura (OCR) e criar código</label>
+          <input id="ocrFile" type="file" accept="image/*,application/pdf,.pdf">
+          <div class="field-meta"><small>Leitura alternativa: identifica textos visíveis na imagem, mesmo quando as barras não são reconhecidas.</small></div>
+          <p id="ocrMessage" class="message" role="status" aria-live="polite"></p>
+          <label for="ocrText">Texto reconhecido (revise antes de gerar)</label>
+          <textarea id="ocrText" rows="5" maxlength="2000" placeholder="O texto reconhecido aparece aqui para conferência."></textarea>
+          <button id="ocrGenerateBtn" class="btn primary full" type="button">Criar QR Code com o texto reconhecido</button>
+        </div>
+        <div class="field" id="readerSection">
+          <label for="scanFile">Ler código de barras ou QR da imagem/PDF</label>
+          <input id="scanFile" type="file" accept="image/*,application/pdf,.pdf">
+          <div class="field-meta"><small>Selecione PNG, JPG, GIF ou PDF. Se houver mais de um código, escolha o resultado desejado.</small></div>
+          <p id="scanMessage" class="message" role="status" aria-live="polite"></p>
+          <div id="scanResults" class="history-list"></div>
+        </div>
+        <label for="type">Tipo de código</label>
           <select id="type">
             <option value="CODE128">CODE 128</option>
             <option value="EAN13">EAN-13</option>
@@ -572,9 +598,9 @@ Descrição detalhada do item</textarea>
           <div class="preview-area">
             <div id="labelPreview" class="label-preview">
               <div>
-                <p id="descriptionPreview" class="description"></p>
                 <svg id="barcode"></svg>
                 <div id="qrContainer"></div>
+                <p id="descriptionPreview" class="description"></p>
                 <p id="pricePreview" class="price"></p>
               </div>
             </div>
@@ -613,6 +639,9 @@ Descrição detalhada do item</textarea>
       <footer>Projeto em HTML, CSS e JavaScript. QR Code aceita UTF-8. Os códigos lineares seguem as limitações de caracteres de cada padrão.</footer>
   </main>
 
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.12.3/dist/JsBarcode.all.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 
@@ -623,6 +652,89 @@ Descrição detalhada do item</textarea>
     const $ = id => document.getElementById(id);
     let currentType = 'CODE128', editingHistoryId = null, autoSaveTimer = null;
 
+    /* ===== Leitura adicional de imagem, PDF e OCR ===== */
+    const readerMap={code_128:'CODE128',ean_13:'EAN13',upc_a:'UPC',code_39:'CODE39',itf:'ITF14',msi:'MSI',qr_code:'QR'};
+    function readerStatus(id,msg,error=false){$(id).style.color=error?'var(--danger)':'var(--ok)';$(id).textContent=msg;}
+    function toCanvas(file){return new Promise((resolve,reject)=>{
+      const url=URL.createObjectURL(file),img=new Image();
+      img.onload=()=>{const c=document.createElement('canvas'),scale=Math.min(1,3500/Math.max(img.naturalWidth,img.naturalHeight));
+        c.width=Math.max(1,Math.round(img.naturalWidth*scale));c.height=Math.max(1,Math.round(img.naturalHeight*scale));
+        c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);resolve(c);};
+      img.onerror=()=>{URL.revokeObjectURL(url);reject(Error('Imagem inválida.'));};img.src=url;
+    });}
+    async function pdfCanvases(file,limit,callback){
+      if(!window.pdfjsLib)throw Error('Leitor de PDF indisponível. Verifique a internet.');
+      pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+      const doc=await pdfjsLib.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;
+      try{for(let i=1;i<=Math.min(doc.numPages,limit);i++){
+        const page=await doc.getPage(i),v=page.getViewport({scale:2}),c=document.createElement('canvas');
+        c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);
+        await page.render({canvasContext:c.getContext('2d'),viewport:v}).promise;
+        if(await callback(c,i))break;
+      }}finally{await doc.destroy();}
+    }
+    async function readOne(canvas){
+      if(window.BarcodeDetector){try{const formats=await BarcodeDetector.getSupportedFormats();
+        const list=await new BarcodeDetector({formats}).detect(canvas);
+        if(list.length)return list.map(x=>({value:x.rawValue,format:x.format}));}catch(e){}}
+      if(window.ZXing){const reader=new ZXing.BrowserMultiFormatReader();try{
+        const result=await reader.decodeFromImageUrl(canvas.toDataURL('image/png'));
+        const name=String(ZXing.BarcodeFormat[result.getBarcodeFormat()]||'').toLowerCase();
+        return [{value:result.getText(),format:name}];
+      }catch(e){}finally{if(reader.reset)reader.reset();}}
+      return [];
+    }
+    function regions(canvas){const w=canvas.width,h=canvas.height,p=canvas.getContext('2d').getImageData(0,0,w,h).data;
+      const sx=Math.max(1,Math.floor(w/550)),sy=Math.max(1,Math.floor(h/700)),rows=[];
+      for(let y=0;y<h;y+=sy){let changes=0,white=0,last=-1,n=0;
+        for(let x=Math.floor(w*.06);x<w*.94;x+=sx){const k=(y*w+x)*4,v=(p[k]+p[k+1]+p[k+2])/3,bit=v>125?1:0;
+          if(v>210)white++;if(last>=0&&last!==bit)changes++;last=bit;n++;}
+        if(changes>28&&white/n>.12)rows.push(y);}
+      const groups=[];for(const y of rows){const g=groups[groups.length-1];if(g&&y-g[1]<=sy*4)g[1]=y;else groups.push([y,y]);}
+      return groups.filter(g=>g[1]-g[0]>12).slice(0,12).map(g=>[Math.max(0,g[0]-24),Math.min(h,g[1]+24)]);
+    }
+    async function readAll(canvas){const found=[],seen=new Set();
+      const add=items=>{for(const x of items)if(x.value&&!seen.has(x.value)){seen.add(x.value);found.push(x);}};
+      add(await readOne(canvas));
+      for(const [a,b] of regions(canvas)){const c=document.createElement('canvas'),scale=canvas.width<1500?2:1;
+        c.width=canvas.width*scale;c.height=(b-a)*scale;
+        c.getContext('2d').drawImage(canvas,0,a,canvas.width,b-a,0,0,c.width,c.height);add(await readOne(c));}
+      return found;
+    }
+    $('scanFile').addEventListener('change',async e=>{const file=e.target.files[0];if(!file)return;
+      $('scanResults').replaceChildren();readerStatus('scanMessage','Procurando códigos...');
+      try{if(file.size>30*1024*1024)throw Error('Limite de 30 MB.');let found=[];
+        if(file.type==='application/pdf'||/\.pdf$/i.test(file.name))await pdfCanvases(file,30,async c=>{found.push(...await readAll(c));return found.length>0;});
+        else found=await readAll(await toCanvas(file));
+        if(!found.length)throw Error('Não foi possível decodificar. Tente o reconhecimento de texto (OCR) acima.');
+        function choose(x){if(readerMap[x.format])$('type').value=readerMap[x.format];
+          $('code').value=x.value.slice(0,$('type').value==='QR'?2000:250);updateUI();readerStatus('scanMessage','Selecionado: '+x.value);}
+        choose(found[0]);if(found.length>1){readerStatus('scanMessage',found.length+' códigos encontrados. Escolha um:');
+          for(const x of found){const b=document.createElement('button');b.type='button';b.className='btn full';b.textContent=x.value;b.onclick=()=>choose(x);$('scanResults').append(b);}}
+      }catch(err){readerStatus('scanMessage',err.message,true);}finally{$('scanFile').value='';}
+    });
+    let ocrBusy=false;
+    $('ocrFile').addEventListener('change',async e=>{const file=e.target.files[0];if(!file||ocrBusy)return;
+      ocrBusy=true;$('ocrFile').disabled=true;$('ocrText').value='';let worker;
+      try{if(file.size>30*1024*1024)throw Error('Limite de 30 MB.');
+        if(!window.Tesseract)throw Error('OCR indisponível. Verifique a internet.');
+        readerStatus('ocrMessage','Reconhecendo texto...');worker=await Tesseract.createWorker('eng');const texts=[];
+        const read=async(c,i)=>{readerStatus('ocrMessage','Reconhecendo '+(i?'página '+i:'imagem')+'...');
+          const r=await worker.recognize(c);if(r.data.text.trim())texts.push(r.data.text.trim());return false;};
+        if(file.type==='application/pdf'||/\.pdf$/i.test(file.name))await pdfCanvases(file,10,read);
+        else await read(await toCanvas(file));
+        if(!texts.length)throw Error('Nenhum texto encontrado.');
+        $('ocrText').value=texts.join('\n').slice(0,2000);
+        readerStatus('ocrMessage','Texto encontrado. Confira e corrija antes de gerar.');
+      }catch(err){readerStatus('ocrMessage',err.message,true);}finally{
+        if(worker)try{await worker.terminate();}catch(e){}
+        $('ocrFile').value='';$('ocrFile').disabled=false;ocrBusy=false;}
+    });
+    $('ocrGenerateBtn').addEventListener('click',()=>{const text=$('ocrText').value.trim();
+      if(!text){readerStatus('ocrMessage','Reconheça ou digite algum texto primeiro.',true);return;}
+      $('type').value='QR';$('code').value=text.slice(0,2000);updateUI();
+      readerStatus('ocrMessage',$('message').textContent||'QR Code gerado. Confira a prévia e salve.',!!$('message').textContent);
+    });
     /* ===== Dicas por tipo ===== */
     const hints = {
       CODE128: 'Aceita ASCII: letras sem acento, números e símbolos comuns. Não aceita Ç, Ã ou emojis.',
@@ -679,10 +791,9 @@ Descrição detalhada do item</textarea>
       const c = code.trim(), d = description.trim(), p = price.trim();
       if (!c) return c;
       if (type === 'QR') {
-        const parts = [c];
-        if (d) parts.push(d);
-        if (p) parts.push(p);
-        return parts.join('\n');
+        // A linha em branco faz parte do conteudo gravado no QR, nao apenas da aparencia.
+        // Mantem as quebras internas da descricao detalhada.
+        return c + (d ? '\n\n' + d : '') + (p ? (d ? '\n' : '\n\n') + p : '');
       }
       if (type === 'CODE128') {
         const parts = [sanitizeAscii(c)];
